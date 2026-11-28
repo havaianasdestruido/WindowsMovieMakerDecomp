@@ -80,6 +80,34 @@ class PETools(unittest.TestCase):
             self.file.write_bytes(fixture(plus=plus))
             self.assertEqual(pe_analyzer.parse_pe(str(self.file)).image_base, expected)
 
+    def test_analyzer_export_order_and_aliases(self):
+        # Compare against the original membership scan, including its handling
+        # of holes, aliases, and a named ordinal beyond the function table.
+        for functions, indices in [(0, []), (1, []), (1, [0]),
+                                   (4, [2, 0, 2, 7]), (5, [])]:
+            data = fixture()
+            struct.pack_into('<II', data, 512 + 20, functions, len(indices))
+            struct.pack_into('<I', data, 0x98 + 96 + 8, 0)  # no imports
+            for i in range(functions):
+                struct.pack_into('<I', data, 512 + 0x40 + i * 4,
+                                 0 if i == 1 else 0x1200 + i * 16)
+            # Separate name and ordinal arrays from the function table.
+            struct.pack_into('<II', data, 512 + 32, 0x1080, 0x10a0)
+            for i, idx in enumerate(indices):
+                struct.pack_into('<I', data, 512 + 0x80 + i * 4, 0x10c0 + i * 8)
+                struct.pack_into('<H', data, 512 + 0xa0 + i * 2, idx)
+                data[512 + 0xc0 + i * 8:512 + 0xc0 + i * 8 + 3] = f'N{i}\0'.encode()
+            self.file.write_bytes(data)
+            actual = pe_analyzer.parse_pe(str(self.file)).exports
+            rvas = [0 if i == 1 else 0x1200 + i * 16 for i in range(functions)]
+            expected = [pe_analyzer.PEExport(f'N{i}', 7 + idx,
+                        rvas[idx] if idx < functions else 0)
+                        for i, idx in enumerate(indices)]
+            for idx in range(functions):
+                if not any(e.ordinal == 7 + idx for e in expected):
+                    expected.append(pe_analyzer.PEExport(f'Ordinal_{7 + idx}', 7 + idx, rvas[idx]))
+            self.assertEqual(actual, expected)
+
     def test_legitimate_empty_directories(self):
         self.file.write_bytes(fixture(empty=True))
         self.assertEqual(diff.parse_exports(self.file), {})

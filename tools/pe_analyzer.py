@@ -320,9 +320,11 @@ def parse_pe(filepath: str) -> PEData:
                             forward_name=fwd_name,
                         ))
 
+                # Named aliases share an ordinal; keep their order while indexing membership.
+                named_ordinals = {e.ordinal for e in data.exports}
                 # Ordinal-only exports
                 for idx in range(num_functions):
-                    if not any(e.ordinal == ordinal_base + idx for e in data.exports):
+                    if ordinal_base + idx not in named_ordinals:
                         data.exports.append(PEExport(
                             name=f"Ordinal_{ordinal_base + idx}",
                             ordinal=ordinal_base + idx,

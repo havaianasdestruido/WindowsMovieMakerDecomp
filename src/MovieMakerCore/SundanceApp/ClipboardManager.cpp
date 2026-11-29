@@ -671,6 +671,18 @@ HRESULT ClipboardManager::SerializeSelection()
     TimelineController* pTimeline = m_pAppMain->GetTimelineController();
     LONGLONG llCursorPos = pTimeline ? pTimeline->GetCurrentPosition() : 0;
 
+    // Build a media-id index once so each extent lookup is O(1) instead of
+    // rescanning the media list. Keep the first occurrence to match the
+    // linear FindMediaItemById search when duplicate ids are present.
+    std::unordered_map<DWORD, size_t> mediaIndexById;
+    mediaIndexById.reserve(pProject->GetMediaItemCount());
+    for (size_t m = 0; m < pProject->GetMediaItemCount(); ++m)
+    {
+        const StoryboardManager::ProjectMediaItem* pMedia = pProject->GetMediaItem(m);
+        if (pMedia)
+            mediaIndexById.emplace(pMedia->GetMediaId(), m);
+    }
+
     // Iterate through all track types and collect items
     for (int t = 0; t <= static_cast<int>(StoryboardManager::TimelineTrackTypeTransition); ++t)
     {
@@ -688,11 +700,12 @@ HRESULT ClipboardManager::SerializeSelection()
 
             // Find the media item that owns this extent
             // We store the extent id as the item identifier
-            int nMediaIndex = pProject->FindMediaItemById(dwExtentId);
-            if (nMediaIndex < 0)
+            std::unordered_map<DWORD, size_t>::const_iterator mediaIt =
+                mediaIndexById.find(dwExtentId);
+            if (mediaIt == mediaIndexById.end())
                 continue;
 
-            const StoryboardManager::ProjectMediaItem* pItem = pProject->GetMediaItem(nMediaIndex);
+            const StoryboardManager::ProjectMediaItem* pItem = pProject->GetMediaItem(mediaIt->second);
             if (!pItem)
                 continue;
 

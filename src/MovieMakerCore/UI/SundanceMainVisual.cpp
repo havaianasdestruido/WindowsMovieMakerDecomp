@@ -1033,19 +1033,49 @@ void DrawFilmstrip(HDC hdc, const RECT& rc, ::SundanceAppMain* pApp)
 
     int x = rc.left + 12;
     int w = (rc.right - rc.left) - 24 - 12; // leave room for the scrollbar
-    int y = rc.top + 10;
 
-    for (size_t i = 0; i < cItems; ++i)
+    const int nSelected = g_vis.nSelectedClip;
+    const bool fHasSelection = nSelected >= 0 && static_cast<size_t>(nSelected) < cItems;
+    const int kPitch = kClipH + kClipGap;
+    const long long llBaseY = rc.top + 10;
+
+    // Vertical position of clip i, including the extra 22px label chip that
+    // follows the selected clip. Computing it directly lets us skip offscreen
+    // clips instead of walking the whole media list on every paint.
+    auto clipTop = [&](size_t i) -> long long {
+        long long y = llBaseY + static_cast<long long>(i) * kPitch;
+        if (fHasSelection && i > static_cast<size_t>(nSelected))
+            y += 22;
+        return y;
+    };
+
+    // First clip whose bottom edge is below the top of the filmstrip.
+    size_t lo = 0, hi = cItems;
+    while (lo < hi)
     {
+        size_t mid = lo + (hi - lo) / 2;
+        if (clipTop(mid) + kClipH <= rc.top)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+
+    for (size_t i = lo; i < cItems; ++i)
+    {
+        long long llY = clipTop(i);
+        if (llY >= rc.bottom)
+            break;
+        int y = static_cast<int>(llY);
+
         StoryboardManager::ProjectMediaItem* pItem = pProject->GetMediaItem(i);
         if (!pItem)
             continue;
 
         RECT rcClip = { x, y, x + w, y + kClipH };
-        DrawClip(hdc, rcClip, pItem->GetMediaId(), (int)i == g_vis.nSelectedClip);
+        DrawClip(hdc, rcClip, pItem->GetMediaId(), (int)i == nSelected);
 
         // selection label chip under the selected clip
-        if ((int)i == g_vis.nSelectedClip)
+        if ((int)i == nSelected)
         {
             ATL::CString strName = pItem->GetSourcePath();
             int nSlash = strName.ReverseFind(L'\\');
@@ -1062,10 +1092,7 @@ void DrawFilmstrip(HDC hdc, const RECT& rc, ::SundanceAppMain* pApp)
             SelFont(hdc, g_fontGroup);
             DrawText1(hdc, strName, rcText, kTabText, DT_LEFT | DT_VCENTER);
             SelFont(hdc, g_fontTab);
-            y += 22;
         }
-
-        y += kClipH + kClipGap;
     }
 }
 

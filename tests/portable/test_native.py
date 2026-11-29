@@ -459,5 +459,429 @@ int main(){
 ''')
 
 
+    def test_movie_project_read_effects_index_equivalence(self):
+        cpp = body(source('src/MovieMakerCore/StoryboardManager/MovieProject.cpp'),
+                   'HRESULT MovieProject::ReadEffectsElement(IXmlReader* pReader)',
+                   'HRESULT MovieProject::ReadTitlesElement(IXmlReader* pReader)')
+        shim = r'''
+#include <unordered_map>
+#include <cwchar>
+using LPCWSTR=const wchar_t*;
+enum XmlNodeType { XmlNodeType_Element=1, XmlNodeType_EndElement=2 };
+inline long _wtol(const wchar_t* s){ return std::wcstol(s,nullptr,10); }
+struct FakeNode {
+    XmlNodeType type; std::wstring name; std::wstring extentId; bool hasExtentId;
+};
+struct IXmlReader {
+    std::vector<FakeNode> nodes; size_t pos=0;
+    HRESULT Read(XmlNodeType* out){
+        if (pos>=nodes.size()) return S_FALSE;
+        *out=nodes[pos].type; ++pos; return S_OK;
+    }
+    HRESULT GetLocalName(LPCWSTR* name, UINT* len){
+        if (pos==0||pos>nodes.size()) return E_FAIL;
+        *name=nodes[pos-1].name.c_str();
+        if (len) *len=static_cast<UINT>(nodes[pos-1].name.size());
+        return S_OK;
+    }
+    const FakeNode* current() const {
+        return (pos>0&&pos<=nodes.size())?&nodes[pos-1]:nullptr;
+    }
+};
+inline HRESULT XmlReaderGetAttribute(IXmlReader* r, LPCWSTR name, LPCWSTR* value){
+    const FakeNode* n=r?r->current():nullptr;
+    *value=nullptr;
+    if (!n) return E_FAIL;
+    if (std::wcscmp(name,L"extentId")==0 && n->hasExtentId){
+        *value=n->extentId.c_str(); return S_OK;
+    }
+    return S_FALSE;
+}
+struct ProjectTimeline {
+    std::vector<DWORD> ids;
+    size_t GetExtentCount() const { return ids.size(); }
+    DWORD GetExtentIdAt(size_t i) const { return ids[i]; }
+    size_t AddExtent(DWORD id){ ids.push_back(id); return ids.size()-1; }
+    int FindExtent(DWORD id) const {
+        for (size_t i=0;i<ids.size();++i) if (ids[i]==id) return static_cast<int>(i);
+        return -1;
+    }
+};
+struct MovieProject {
+    ProjectTimeline m_arrTimelines[6];
+    HRESULT ReadEffectsElement(IXmlReader* pReader);
+};
+'''
+        self.compile_run(shim + cpp + r'''
+static IXmlReader makeReader(const std::vector<FakeNode>& nodes){
+    IXmlReader r; r.nodes=nodes; return r;
+}
+static FakeNode elem(const wchar_t* name, const wchar_t* extentId=nullptr){
+    FakeNode n; n.type=XmlNodeType_Element; n.name=name;
+    n.hasExtentId=(extentId!=nullptr); if (extentId) n.extentId=extentId;
+    return n;
+}
+static FakeNode endElem(){ FakeNode n; n.type=XmlNodeType_EndElement; n.name=L"effects"; n.hasExtentId=false; return n; }
+// Original nested-scan algorithm.
+static void referenceReadEffects(MovieProject& proj, IXmlReader* pReader){
+    XmlNodeType nodeType;
+    while (pReader->Read(&nodeType)==S_OK){
+        if (nodeType==XmlNodeType_EndElement) break;
+        if (nodeType==XmlNodeType_Element){
+            LPCWSTR name=nullptr;
+            HRESULT hr=pReader->GetLocalName(&name,nullptr);
+            if (FAILED(hr)||!name) continue;
+            if (std::wcscmp(name,L"effect")==0){
+                LPCWSTR value=nullptr;
+                hr=XmlReaderGetAttribute(pReader,L"extentId",&value);
+                if (SUCCEEDED(hr)&&value){
+                    DWORD id=static_cast<DWORD>(_wtol(value));
+                    for (int t=0;t<6;++t){
+                        if (proj.m_arrTimelines[t].FindExtent(id)>=0){
+                            proj.m_arrTimelines[t].AddExtent(id);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+static void check(const std::vector<DWORD> initial[6], const std::vector<FakeNode>& nodes){
+    MovieProject a,b;
+    for (int t=0;t<6;++t){ a.m_arrTimelines[t].ids=initial[t]; b.m_arrTimelines[t].ids=initial[t]; }
+    IXmlReader ra=makeReader(nodes), rb=makeReader(nodes);
+    HRESULT hr=a.ReadEffectsElement(&ra);
+    assert(hr==S_OK);
+    referenceReadEffects(b,&rb);
+    for (int t=0;t<6;++t)
+        assert(a.m_arrTimelines[t].ids==b.m_arrTimelines[t].ids);
+}
+int main(){
+    std::vector<DWORD> empty[6];
+    // No timelines, no effects.
+    check(empty,{});
+    // No timelines, effects are skipped.
+    check(empty,{elem(L"effect",L"1"),endElem()});
+    // Single extent, single effect appends a duplicate.
+    std::vector<DWORD> one[6]; one[0]={1};
+    check(one,{elem(L"effect",L"1"),endElem()});
+    // Effect id owned by a later track.
+    std::vector<DWORD> later[6]; later[2]={7};
+    check(later,{elem(L"effect",L"7"),endElem()});
+    // Duplicate id across tracks: first track wins.
+    std::vector<DWORD> cross[6]; cross[0]={5}; cross[3]={5};
+    check(cross,{elem(L"effect",L"5"),elem(L"effect",L"5"),endElem()});
+    // Duplicate id within a track, missing ids, non-effect elements.
+    std::vector<DWORD> dup[6]; dup[1]={9,9,2};
+    check(dup,{elem(L"other",L"9"),elem(L"effect",L"9"),elem(L"effect",L"99"),
+               elem(L"effect"),elem(L"effect",L"2"),endElem(),elem(L"effect",L"9")});
+    // Boundary ids.
+    std::vector<DWORD> bound[6]; bound[0]={0}; bound[5]={0xffffffffu};
+    check(bound,{elem(L"effect",L"0"),elem(L"effect",L"4294967295"),endElem()});
+    // Larger deterministic case.
+    std::vector<DWORD> big[6];
+    for (int t=0;t<6;++t)
+        for (DWORD i=0;i<40;++i)
+            big[t].push_back(static_cast<DWORD>(t*100+i));
+    std::vector<FakeNode> nodes;
+    for (DWORD i=0;i<200;++i){
+        wchar_t buf[32]; std::swprintf(buf,32,L"%u",static_cast<unsigned>((i*13)%600));
+        nodes.push_back(elem(L"effect",buf));
+    }
+    nodes.push_back(endElem());
+    check(big,nodes);
+    return 0;
+}
+''')
+
+    def test_filmstrip_culls_offscreen_clips_equivalently(self):
+        cpp = body(source('src/MovieMakerCore/UI/SundanceMainVisual.cpp'),
+                   'void DrawFilmstrip(HDC hdc, const RECT& rc, ::SundanceAppMain* pApp)',
+                   'void DrawStatusBar(HDC hdc, const RECT& rc, ::SundanceAppMain* pApp)')
+        shim = r'''
+#include <vector>
+#include <string>
+using LONG=int; using HDC=int; using HFONT=int; using COLORREF=DWORD; using LPCWSTR=const wchar_t*;
+struct RECT { LONG left,top,right,bottom; };
+struct POINT { LONG x,y; };
+constexpr int kClipH=96, kClipGap=14;
+constexpr UINT DT_LEFT=0, DT_VCENTER=4;
+constexpr COLORREF kWhite=0xffffff, kChipBorder=0, kTransportBlue=0, kTabText=0;
+struct { int nSelectedClip=-1; } g_vis;
+HFONT g_fontGroup=1, g_fontTab=2;
+struct DrawnClip { RECT rc; DWORD id; bool selected; };
+static std::vector<DrawnClip> g_drawn;
+inline void FillCr(HDC,const RECT&,COLORREF){}
+inline void FrameCr(HDC,const RECT&,COLORREF){}
+inline HFONT SelFont(HDC,HFONT){return 0;}
+inline void DrawText1(HDC,LPCWSTR,const RECT&,COLORREF,UINT){}
+inline void DrawClip(HDC,const RECT& rc,DWORD id,bool sel){ g_drawn.push_back({rc,id,sel}); }
+namespace ATL {
+struct CString {
+    std::wstring s;
+    CString(){} CString(const wchar_t* p):s(p?p:L""){}
+    int ReverseFind(wchar_t c) const { size_t p=s.rfind(c); return p==std::wstring::npos?-1:static_cast<int>(p); }
+    CString Mid(int i) const { CString r; r.s=s.substr(static_cast<size_t>(i)); return r; }
+    operator LPCWSTR() const { return s.c_str(); }
+};
+}
+namespace StoryboardManager {
+struct ProjectMediaItem {
+    DWORD id; std::wstring path;
+    DWORD GetMediaId() const { return id; }
+    LPCWSTR GetSourcePath() const { return path.c_str(); }
+};
+struct MovieProject {
+    std::vector<ProjectMediaItem> items;
+    size_t GetMediaItemCount() const { return items.size(); }
+    ProjectMediaItem* GetMediaItem(size_t i){ return i<items.size()?&items[i]:nullptr; }
+};
+}
+struct SundanceAppMain {
+    bool open=true; StoryboardManager::MovieProject project;
+    bool IsProjectOpen() const { return open; }
+    StoryboardManager::MovieProject* GetProject(){ return &project; }
+};
+'''
+        self.compile_run(shim + cpp + r'''
+static bool visible(const RECT& rc, const RECT& view){
+    return rc.bottom>view.top && rc.top<view.bottom;
+}
+static std::vector<DrawnClip> referenceVisible(SundanceAppMain& app, const RECT& rc){
+    std::vector<DrawnClip> out;
+    StoryboardManager::MovieProject* p=app.GetProject();
+    size_t n=p->GetMediaItemCount();
+    int x=rc.left+12, w=(rc.right-rc.left)-24-12, y=rc.top+10;
+    for (size_t i=0;i<n;++i){
+        StoryboardManager::ProjectMediaItem* item=p->GetMediaItem(i);
+        if (!item) continue;
+        RECT clip={x,y,x+w,y+kClipH};
+        if (visible(clip,rc))
+            out.push_back({clip,item->GetMediaId(),static_cast<int>(i)==g_vis.nSelectedClip});
+        if (static_cast<int>(i)==g_vis.nSelectedClip) y+=22;
+        y+=kClipH+kClipGap;
+    }
+    return out;
+}
+static void check(size_t n, int sel, RECT view){
+    SundanceAppMain app;
+    for (size_t i=0;i<n;++i)
+        app.project.items.push_back({static_cast<DWORD>(i+1),L"clip.wmv"});
+    g_vis.nSelectedClip=sel;
+    g_drawn.clear();
+    DrawFilmstrip(0,view,&app);
+    auto expected=referenceVisible(app,view);
+    // Every clip the new code draws must be visible, and the visible sequence
+    // must match the original full-walk output exactly.
+    std::vector<DrawnClip> actualVisible;
+    for (const auto& d:g_drawn){
+        assert(visible(d.rc,view));
+        actualVisible.push_back(d);
+    }
+    assert(actualVisible.size()==expected.size());
+    for (size_t i=0;i<expected.size();++i){
+        assert(actualVisible[i].id==expected[i].id);
+        assert(actualVisible[i].selected==expected[i].selected);
+        assert(actualVisible[i].rc.left==expected[i].rc.left);
+        assert(actualVisible[i].rc.top==expected[i].rc.top);
+        assert(actualVisible[i].rc.right==expected[i].rc.right);
+        assert(actualVisible[i].rc.bottom==expected[i].rc.bottom);
+    }
+}
+int main(){
+    RECT full={0,0,300,800};
+    check(0,-1,full);
+    check(1,-1,full);
+    check(1,0,full);
+    check(5,-1,full);
+    check(5,2,full);
+    check(5,4,full);
+    check(5,99,full);
+    // Scrolled views: only a window of clips is visible.
+    check(100,-1,{0,500,300,900});
+    check(100,0,{0,500,300,900});
+    check(100,50,{0,500,300,900});
+    check(100,99,{0,500,300,900});
+    check(100,50,{0,5000,300,5400});
+    check(100,50,{0,100000,300,100400});
+    // Degenerate viewports.
+    check(10,3,{0,0,300,0});
+    check(10,3,{0,100,300,50});
+    check(10,3,{0,-500,300,-100});
+    // Larger project, selection before/inside/after the visible window.
+    check(1000,-1,{0,20000,300,20800});
+    check(1000,10,{0,20000,300,20800});
+    check(1000,200,{0,20000,300,20800});
+    check(1000,999,{0,20000,300,20800});
+    return 0;
+}
+''')
+
+    def test_clipboard_serialize_selection_index_equivalence(self):
+        cpp = body(source('src/MovieMakerCore/SundanceApp/ClipboardManager.cpp'),
+                   'HRESULT ClipboardManager::SerializeSelection()',
+                   'HRESULT ClipboardManager::DeserializeAndPaste()')
+        shim = r'''
+#include <unordered_map>
+#include <cstdarg>
+#include <cstdio>
+using LPCWSTR=const wchar_t*;
+struct CStringA {
+    std::string s;
+    void Format(const char* fmt, ...) {
+        // MSVC narrow-printf %S means a wide string; map it to glibc %ls.
+        std::string f(fmt);
+        for (size_t p=0; (p=f.find("%S",p))!=std::string::npos; p+=3)
+            f.replace(p,2,"%ls");
+        va_list ap; va_start(ap,fmt);
+        char buf[4096]; vsnprintf(buf,sizeof(buf),f.c_str(),ap); va_end(ap);
+        s.assign(buf);
+    }
+    const char* GetString() const { return s.c_str(); }
+    int GetLength() const { return static_cast<int>(s.size()); }
+};
+struct CString {
+    std::wstring s;
+    CString() {}
+    CString(const wchar_t* p): s(p?p:L"") {}
+    CString& operator=(const wchar_t* p){ s=p?p:L""; return *this; }
+    operator LPCWSTR() const { return s.c_str(); }
+};
+namespace StoryboardManager {
+enum TimelineTrackType { TimelineTrackTypeVideo=0, TimelineTrackTypeAudio=1,
+                         TimelineTrackTypeTitle=2, TimelineTrackTypeTransition=3 };
+struct ProjectMediaItem {
+    DWORD id; std::wstring path; LONGLONG dur;
+    DWORD GetMediaId() const { return id; }
+    LPCWSTR GetSourcePath() const { return path.c_str(); }
+    LONGLONG GetDurationHns() const { return dur; }
+};
+struct ProjectTimeline {
+    std::vector<DWORD> ids;
+    size_t GetExtentCount() const { return ids.size(); }
+    DWORD GetExtentIdAt(size_t i) const { return ids[i]; }
+};
+struct MovieProject {
+    std::vector<ProjectMediaItem> media;
+    ProjectTimeline tracks[4];
+    size_t GetMediaItemCount() const { return media.size(); }
+    const ProjectMediaItem* GetMediaItem(size_t i) const {
+        return i<media.size()?&media[i]:nullptr;
+    }
+    const ProjectTimeline* GetTimeline(TimelineTrackType t) const {
+        int k=static_cast<int>(t); return (k>=0&&k<4)?&tracks[k]:nullptr;
+    }
+    int FindMediaItemById(DWORD id) const {
+        for (size_t i=0;i<media.size();++i) if (media[i].id==id) return static_cast<int>(i);
+        return -1;
+    }
+};
+}
+namespace StoryboardManagerNamespace = StoryboardManager;
+struct TimelineController { LONGLONG GetCurrentPosition() { return 0; } };
+struct SundanceAppMain {
+    bool open=true;
+    StoryboardManager::MovieProject project;
+    TimelineController* tc=nullptr;
+    bool IsProjectOpen() const { return open; }
+    StoryboardManager::MovieProject* GetProject() { return &project; }
+    TimelineController* GetTimelineController() { return tc; }
+};
+struct ClipboardManager {
+    struct ClipboardEntry {
+        DWORD dwItemId; StoryboardManager::TimelineTrackType track; DWORD dwPosition;
+        CString strSourceFile; DWORD dwDuration; std::vector<BYTE> serializedData;
+    };
+    SundanceAppMain* m_pAppMain=nullptr;
+    std::vector<ClipboardEntry> m_clipboardData;
+    HRESULT SerializeSelection();
+};
+'''
+        self.compile_run(shim + cpp + r'''
+static bool sameEntry(const ClipboardManager::ClipboardEntry& a,
+                      const ClipboardManager::ClipboardEntry& b) {
+    return a.dwItemId==b.dwItemId && a.track==b.track && a.dwPosition==b.dwPosition &&
+           a.dwDuration==b.dwDuration &&
+           std::wstring(a.strSourceFile)==std::wstring(b.strSourceFile) &&
+           a.serializedData==b.serializedData;
+}
+// Reference implementation of the original linear-scan algorithm.
+static std::vector<ClipboardManager::ClipboardEntry> reference(SundanceAppMain& app) {
+    std::vector<ClipboardManager::ClipboardEntry> out;
+    StoryboardManager::MovieProject* pProject=app.GetProject();
+    for (int t=0;t<=static_cast<int>(StoryboardManager::TimelineTrackTypeTransition);++t) {
+        StoryboardManager::TimelineTrackType track=static_cast<StoryboardManager::TimelineTrackType>(t);
+        const StoryboardManager::ProjectTimeline* tl=pProject->GetTimeline(track);
+        if (!tl) continue;
+        for (size_t i=0;i<tl->GetExtentCount();++i) {
+            DWORD id=tl->GetExtentIdAt(i);
+            int mi=pProject->FindMediaItemById(id);
+            if (mi<0) continue;
+            const StoryboardManager::ProjectMediaItem* item=pProject->GetMediaItem(mi);
+            if (!item) continue;
+            ClipboardManager::ClipboardEntry e;
+            e.dwItemId=id; e.track=track; e.dwPosition=static_cast<DWORD>(i);
+            e.strSourceFile=item->GetSourcePath();
+            e.dwDuration=static_cast<DWORD>(item->GetDurationHns()/10000);
+            CStringA s;
+            s.Format("id:%lu,track:%d,pos:%lu,dur:%lu,file:%S",
+                     e.dwItemId,e.track,e.dwPosition,e.dwDuration,(LPCWSTR)e.strSourceFile);
+            e.serializedData.assign(reinterpret_cast<const BYTE*>(s.GetString()),
+                                    reinterpret_cast<const BYTE*>(s.GetString())+s.GetLength());
+            out.push_back(e);
+        }
+    }
+    return out;
+}
+static void check(SundanceAppMain& app) {
+    ClipboardManager cm; cm.m_pAppMain=&app;
+    HRESULT hr=cm.SerializeSelection();
+    auto expected=reference(app);
+    assert(hr==(expected.empty()?S_FALSE:S_OK));
+    assert(cm.m_clipboardData.size()==expected.size());
+    for (size_t i=0;i<expected.size();++i)
+        assert(sameEntry(cm.m_clipboardData[i],expected[i]));
+}
+int main() {
+    SundanceAppMain app;
+    // Empty project.
+    check(app);
+    // Media with no extents.
+    app.project.media.push_back({1,L"a.wmv",100000});
+    check(app);
+    // Single extent, single media.
+    app.project.tracks[0].ids={1};
+    check(app);
+    // Missing extent id is skipped.
+    app.project.tracks[0].ids={1,99};
+    check(app);
+    // Duplicate media ids: first occurrence wins.
+    app.project.media.push_back({1,L"b.wmv",200000});
+    app.project.tracks[0].ids={1,1,99};
+    check(app);
+    // Multiple tracks, boundary ids, duplicate extent ids.
+    app.project.media.push_back({0,L"zero.wmv",300000});
+    app.project.media.push_back({0xffffffffu,L"max.wmv",400000});
+    app.project.tracks[0].ids={0,1,0xffffffffu,1};
+    app.project.tracks[1].ids={1,0};
+    app.project.tracks[2].ids={0xffffffffu};
+    app.project.tracks[3].ids={99,1};
+    check(app);
+    // Larger deterministic case.
+    app.project.media.clear();
+    for (DWORD i=0;i<64;++i)
+        app.project.media.push_back({i,L"m.wmv",static_cast<LONGLONG>(i)*10000});
+    for (int t=0;t<4;++t) {
+        app.project.tracks[t].ids.clear();
+        for (DWORD i=0;i<128;++i)
+            app.project.tracks[t].ids.push_back((i*7+t)%64);
+    }
+    check(app);
+    return 0;
+}
+''')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -459,5 +459,170 @@ int main(){
 ''')
 
 
+    def test_clipboard_serialize_selection_index_equivalence(self):
+        cpp = body(source('src/MovieMakerCore/SundanceApp/ClipboardManager.cpp'),
+                   'HRESULT ClipboardManager::SerializeSelection()',
+                   'HRESULT ClipboardManager::DeserializeAndPaste()')
+        shim = r'''
+#include <unordered_map>
+#include <cstdarg>
+#include <cstdio>
+using LPCWSTR=const wchar_t*;
+struct CStringA {
+    std::string s;
+    void Format(const char* fmt, ...) {
+        // MSVC narrow-printf %S means a wide string; map it to glibc %ls.
+        std::string f(fmt);
+        for (size_t p=0; (p=f.find("%S",p))!=std::string::npos; p+=3)
+            f.replace(p,2,"%ls");
+        va_list ap; va_start(ap,fmt);
+        char buf[4096]; vsnprintf(buf,sizeof(buf),f.c_str(),ap); va_end(ap);
+        s.assign(buf);
+    }
+    const char* GetString() const { return s.c_str(); }
+    int GetLength() const { return static_cast<int>(s.size()); }
+};
+struct CString {
+    std::wstring s;
+    CString() {}
+    CString(const wchar_t* p): s(p?p:L"") {}
+    CString& operator=(const wchar_t* p){ s=p?p:L""; return *this; }
+    operator LPCWSTR() const { return s.c_str(); }
+};
+namespace StoryboardManager {
+enum TimelineTrackType { TimelineTrackTypeVideo=0, TimelineTrackTypeAudio=1,
+                         TimelineTrackTypeTitle=2, TimelineTrackTypeTransition=3 };
+struct ProjectMediaItem {
+    DWORD id; std::wstring path; LONGLONG dur;
+    DWORD GetMediaId() const { return id; }
+    LPCWSTR GetSourcePath() const { return path.c_str(); }
+    LONGLONG GetDurationHns() const { return dur; }
+};
+struct ProjectTimeline {
+    std::vector<DWORD> ids;
+    size_t GetExtentCount() const { return ids.size(); }
+    DWORD GetExtentIdAt(size_t i) const { return ids[i]; }
+};
+struct MovieProject {
+    std::vector<ProjectMediaItem> media;
+    ProjectTimeline tracks[4];
+    size_t GetMediaItemCount() const { return media.size(); }
+    const ProjectMediaItem* GetMediaItem(size_t i) const {
+        return i<media.size()?&media[i]:nullptr;
+    }
+    const ProjectTimeline* GetTimeline(TimelineTrackType t) const {
+        int k=static_cast<int>(t); return (k>=0&&k<4)?&tracks[k]:nullptr;
+    }
+    int FindMediaItemById(DWORD id) const {
+        for (size_t i=0;i<media.size();++i) if (media[i].id==id) return static_cast<int>(i);
+        return -1;
+    }
+};
+}
+namespace StoryboardManagerNamespace = StoryboardManager;
+struct TimelineController { LONGLONG GetCurrentPosition() { return 0; } };
+struct SundanceAppMain {
+    bool open=true;
+    StoryboardManager::MovieProject project;
+    TimelineController* tc=nullptr;
+    bool IsProjectOpen() const { return open; }
+    StoryboardManager::MovieProject* GetProject() { return &project; }
+    TimelineController* GetTimelineController() { return tc; }
+};
+struct ClipboardManager {
+    struct ClipboardEntry {
+        DWORD dwItemId; StoryboardManager::TimelineTrackType track; DWORD dwPosition;
+        CString strSourceFile; DWORD dwDuration; std::vector<BYTE> serializedData;
+    };
+    SundanceAppMain* m_pAppMain=nullptr;
+    std::vector<ClipboardEntry> m_clipboardData;
+    HRESULT SerializeSelection();
+};
+'''
+        self.compile_run(shim + cpp + r'''
+static bool sameEntry(const ClipboardManager::ClipboardEntry& a,
+                      const ClipboardManager::ClipboardEntry& b) {
+    return a.dwItemId==b.dwItemId && a.track==b.track && a.dwPosition==b.dwPosition &&
+           a.dwDuration==b.dwDuration &&
+           std::wstring(a.strSourceFile)==std::wstring(b.strSourceFile) &&
+           a.serializedData==b.serializedData;
+}
+// Reference implementation of the original linear-scan algorithm.
+static std::vector<ClipboardManager::ClipboardEntry> reference(SundanceAppMain& app) {
+    std::vector<ClipboardManager::ClipboardEntry> out;
+    StoryboardManager::MovieProject* pProject=app.GetProject();
+    for (int t=0;t<=static_cast<int>(StoryboardManager::TimelineTrackTypeTransition);++t) {
+        StoryboardManager::TimelineTrackType track=static_cast<StoryboardManager::TimelineTrackType>(t);
+        const StoryboardManager::ProjectTimeline* tl=pProject->GetTimeline(track);
+        if (!tl) continue;
+        for (size_t i=0;i<tl->GetExtentCount();++i) {
+            DWORD id=tl->GetExtentIdAt(i);
+            int mi=pProject->FindMediaItemById(id);
+            if (mi<0) continue;
+            const StoryboardManager::ProjectMediaItem* item=pProject->GetMediaItem(mi);
+            if (!item) continue;
+            ClipboardManager::ClipboardEntry e;
+            e.dwItemId=id; e.track=track; e.dwPosition=static_cast<DWORD>(i);
+            e.strSourceFile=item->GetSourcePath();
+            e.dwDuration=static_cast<DWORD>(item->GetDurationHns()/10000);
+            CStringA s;
+            s.Format("id:%lu,track:%d,pos:%lu,dur:%lu,file:%S",
+                     e.dwItemId,e.track,e.dwPosition,e.dwDuration,(LPCWSTR)e.strSourceFile);
+            e.serializedData.assign(reinterpret_cast<const BYTE*>(s.GetString()),
+                                    reinterpret_cast<const BYTE*>(s.GetString())+s.GetLength());
+            out.push_back(e);
+        }
+    }
+    return out;
+}
+static void check(SundanceAppMain& app) {
+    ClipboardManager cm; cm.m_pAppMain=&app;
+    HRESULT hr=cm.SerializeSelection();
+    auto expected=reference(app);
+    assert(hr==(expected.empty()?S_FALSE:S_OK));
+    assert(cm.m_clipboardData.size()==expected.size());
+    for (size_t i=0;i<expected.size();++i)
+        assert(sameEntry(cm.m_clipboardData[i],expected[i]));
+}
+int main() {
+    SundanceAppMain app;
+    // Empty project.
+    check(app);
+    // Media with no extents.
+    app.project.media.push_back({1,L"a.wmv",100000});
+    check(app);
+    // Single extent, single media.
+    app.project.tracks[0].ids={1};
+    check(app);
+    // Missing extent id is skipped.
+    app.project.tracks[0].ids={1,99};
+    check(app);
+    // Duplicate media ids: first occurrence wins.
+    app.project.media.push_back({1,L"b.wmv",200000});
+    app.project.tracks[0].ids={1,1,99};
+    check(app);
+    // Multiple tracks, boundary ids, duplicate extent ids.
+    app.project.media.push_back({0,L"zero.wmv",300000});
+    app.project.media.push_back({0xffffffffu,L"max.wmv",400000});
+    app.project.tracks[0].ids={0,1,0xffffffffu,1};
+    app.project.tracks[1].ids={1,0};
+    app.project.tracks[2].ids={0xffffffffu};
+    app.project.tracks[3].ids={99,1};
+    check(app);
+    // Larger deterministic case.
+    app.project.media.clear();
+    for (DWORD i=0;i<64;++i)
+        app.project.media.push_back({i,L"m.wmv",static_cast<LONGLONG>(i)*10000});
+    for (int t=0;t<4;++t) {
+        app.project.tracks[t].ids.clear();
+        for (DWORD i=0;i<128;++i)
+            app.project.tracks[t].ids.push_back((i*7+t)%64);
+    }
+    check(app);
+    return 0;
+}
+''')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -595,6 +595,129 @@ int main(){
 }
 ''')
 
+    def test_filmstrip_culls_offscreen_clips_equivalently(self):
+        cpp = body(source('src/MovieMakerCore/UI/SundanceMainVisual.cpp'),
+                   'void DrawFilmstrip(HDC hdc, const RECT& rc, ::SundanceAppMain* pApp)',
+                   'void DrawStatusBar(HDC hdc, const RECT& rc, ::SundanceAppMain* pApp)')
+        shim = r'''
+#include <vector>
+#include <string>
+using LONG=int; using HDC=int; using HFONT=int; using COLORREF=DWORD; using LPCWSTR=const wchar_t*;
+struct RECT { LONG left,top,right,bottom; };
+struct POINT { LONG x,y; };
+constexpr int kClipH=96, kClipGap=14;
+constexpr UINT DT_LEFT=0, DT_VCENTER=4;
+constexpr COLORREF kWhite=0xffffff, kChipBorder=0, kTransportBlue=0, kTabText=0;
+struct { int nSelectedClip=-1; } g_vis;
+HFONT g_fontGroup=1, g_fontTab=2;
+struct DrawnClip { RECT rc; DWORD id; bool selected; };
+static std::vector<DrawnClip> g_drawn;
+inline void FillCr(HDC,const RECT&,COLORREF){}
+inline void FrameCr(HDC,const RECT&,COLORREF){}
+inline HFONT SelFont(HDC,HFONT){return 0;}
+inline void DrawText1(HDC,LPCWSTR,const RECT&,COLORREF,UINT){}
+inline void DrawClip(HDC,const RECT& rc,DWORD id,bool sel){ g_drawn.push_back({rc,id,sel}); }
+namespace ATL {
+struct CString {
+    std::wstring s;
+    CString(){} CString(const wchar_t* p):s(p?p:L""){}
+    int ReverseFind(wchar_t c) const { size_t p=s.rfind(c); return p==std::wstring::npos?-1:static_cast<int>(p); }
+    CString Mid(int i) const { CString r; r.s=s.substr(static_cast<size_t>(i)); return r; }
+    operator LPCWSTR() const { return s.c_str(); }
+};
+}
+namespace StoryboardManager {
+struct ProjectMediaItem {
+    DWORD id; std::wstring path;
+    DWORD GetMediaId() const { return id; }
+    LPCWSTR GetSourcePath() const { return path.c_str(); }
+};
+struct MovieProject {
+    std::vector<ProjectMediaItem> items;
+    size_t GetMediaItemCount() const { return items.size(); }
+    ProjectMediaItem* GetMediaItem(size_t i){ return i<items.size()?&items[i]:nullptr; }
+};
+}
+struct SundanceAppMain {
+    bool open=true; StoryboardManager::MovieProject project;
+    bool IsProjectOpen() const { return open; }
+    StoryboardManager::MovieProject* GetProject(){ return &project; }
+};
+'''
+        self.compile_run(shim + cpp + r'''
+static bool visible(const RECT& rc, const RECT& view){
+    return rc.bottom>view.top && rc.top<view.bottom;
+}
+static std::vector<DrawnClip> referenceVisible(SundanceAppMain& app, const RECT& rc){
+    std::vector<DrawnClip> out;
+    StoryboardManager::MovieProject* p=app.GetProject();
+    size_t n=p->GetMediaItemCount();
+    int x=rc.left+12, w=(rc.right-rc.left)-24-12, y=rc.top+10;
+    for (size_t i=0;i<n;++i){
+        StoryboardManager::ProjectMediaItem* item=p->GetMediaItem(i);
+        if (!item) continue;
+        RECT clip={x,y,x+w,y+kClipH};
+        if (visible(clip,rc))
+            out.push_back({clip,item->GetMediaId(),static_cast<int>(i)==g_vis.nSelectedClip});
+        if (static_cast<int>(i)==g_vis.nSelectedClip) y+=22;
+        y+=kClipH+kClipGap;
+    }
+    return out;
+}
+static void check(size_t n, int sel, RECT view){
+    SundanceAppMain app;
+    for (size_t i=0;i<n;++i)
+        app.project.items.push_back({static_cast<DWORD>(i+1),L"clip.wmv"});
+    g_vis.nSelectedClip=sel;
+    g_drawn.clear();
+    DrawFilmstrip(0,view,&app);
+    auto expected=referenceVisible(app,view);
+    // Every clip the new code draws must be visible, and the visible sequence
+    // must match the original full-walk output exactly.
+    std::vector<DrawnClip> actualVisible;
+    for (const auto& d:g_drawn){
+        assert(visible(d.rc,view));
+        actualVisible.push_back(d);
+    }
+    assert(actualVisible.size()==expected.size());
+    for (size_t i=0;i<expected.size();++i){
+        assert(actualVisible[i].id==expected[i].id);
+        assert(actualVisible[i].selected==expected[i].selected);
+        assert(actualVisible[i].rc.left==expected[i].rc.left);
+        assert(actualVisible[i].rc.top==expected[i].rc.top);
+        assert(actualVisible[i].rc.right==expected[i].rc.right);
+        assert(actualVisible[i].rc.bottom==expected[i].rc.bottom);
+    }
+}
+int main(){
+    RECT full={0,0,300,800};
+    check(0,-1,full);
+    check(1,-1,full);
+    check(1,0,full);
+    check(5,-1,full);
+    check(5,2,full);
+    check(5,4,full);
+    check(5,99,full);
+    // Scrolled views: only a window of clips is visible.
+    check(100,-1,{0,500,300,900});
+    check(100,0,{0,500,300,900});
+    check(100,50,{0,500,300,900});
+    check(100,99,{0,500,300,900});
+    check(100,50,{0,5000,300,5400});
+    check(100,50,{0,100000,300,100400});
+    // Degenerate viewports.
+    check(10,3,{0,0,300,0});
+    check(10,3,{0,100,300,50});
+    check(10,3,{0,-500,300,-100});
+    // Larger project, selection before/inside/after the visible window.
+    check(1000,-1,{0,20000,300,20800});
+    check(1000,10,{0,20000,300,20800});
+    check(1000,200,{0,20000,300,20800});
+    check(1000,999,{0,20000,300,20800});
+    return 0;
+}
+''')
+
     def test_clipboard_serialize_selection_index_equivalence(self):
         cpp = body(source('src/MovieMakerCore/SundanceApp/ClipboardManager.cpp'),
                    'HRESULT ClipboardManager::SerializeSelection()',

@@ -1,4 +1,4 @@
-﻿#include "pch.h"
+#include "pch.h"
 /*
  * MovieProject.cpp
  *
@@ -1785,6 +1785,17 @@ HRESULT MovieProject::ReadEffectsElement(IXmlReader* pReader)
     if (!pReader)
         return E_POINTER;
 
+    // Index the first track that owns each extent id so each effect lookup
+    // is O(1) instead of scanning every timeline. emplace keeps the first
+    // occurrence, matching the original track-order FindExtent search.
+    std::unordered_map<DWORD, int> extentTrackById;
+    for (int t = 0; t < 6; ++t)
+    {
+        const ProjectTimeline& timeline = m_arrTimelines[t];
+        for (size_t e = 0; e < timeline.GetExtentCount(); ++e)
+            extentTrackById.emplace(timeline.GetExtentIdAt(e), t);
+    }
+
     XmlNodeType nodeType;
     while (pReader->Read(&nodeType) == S_OK)
     {
@@ -1805,14 +1816,10 @@ HRESULT MovieProject::ReadEffectsElement(IXmlReader* pReader)
                 if (SUCCEEDED(hr) && pszValue)
                 {
                     DWORD dwExtentId = _wtol(pszValue);
-                    for (int t = 0; t < 6; ++t)
-                    {
-                        if (m_arrTimelines[t].FindExtent(dwExtentId) >= 0)
-                        {
-                            m_arrTimelines[t].AddExtent(dwExtentId);
-                            break;
-                        }
-                    }
+                    std::unordered_map<DWORD, int>::const_iterator it =
+                        extentTrackById.find(dwExtentId);
+                    if (it != extentTrackById.end())
+                        m_arrTimelines[it->second].AddExtent(dwExtentId);
                 }
             }
         }

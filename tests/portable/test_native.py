@@ -459,6 +459,142 @@ int main(){
 ''')
 
 
+    def test_movie_project_read_effects_index_equivalence(self):
+        cpp = body(source('src/MovieMakerCore/StoryboardManager/MovieProject.cpp'),
+                   'HRESULT MovieProject::ReadEffectsElement(IXmlReader* pReader)',
+                   'HRESULT MovieProject::ReadTitlesElement(IXmlReader* pReader)')
+        shim = r'''
+#include <unordered_map>
+#include <cwchar>
+using LPCWSTR=const wchar_t*;
+enum XmlNodeType { XmlNodeType_Element=1, XmlNodeType_EndElement=2 };
+inline long _wtol(const wchar_t* s){ return std::wcstol(s,nullptr,10); }
+struct FakeNode {
+    XmlNodeType type; std::wstring name; std::wstring extentId; bool hasExtentId;
+};
+struct IXmlReader {
+    std::vector<FakeNode> nodes; size_t pos=0;
+    HRESULT Read(XmlNodeType* out){
+        if (pos>=nodes.size()) return S_FALSE;
+        *out=nodes[pos].type; ++pos; return S_OK;
+    }
+    HRESULT GetLocalName(LPCWSTR* name, UINT* len){
+        if (pos==0||pos>nodes.size()) return E_FAIL;
+        *name=nodes[pos-1].name.c_str();
+        if (len) *len=static_cast<UINT>(nodes[pos-1].name.size());
+        return S_OK;
+    }
+    const FakeNode* current() const {
+        return (pos>0&&pos<=nodes.size())?&nodes[pos-1]:nullptr;
+    }
+};
+inline HRESULT XmlReaderGetAttribute(IXmlReader* r, LPCWSTR name, LPCWSTR* value){
+    const FakeNode* n=r?r->current():nullptr;
+    *value=nullptr;
+    if (!n) return E_FAIL;
+    if (std::wcscmp(name,L"extentId")==0 && n->hasExtentId){
+        *value=n->extentId.c_str(); return S_OK;
+    }
+    return S_FALSE;
+}
+struct ProjectTimeline {
+    std::vector<DWORD> ids;
+    size_t GetExtentCount() const { return ids.size(); }
+    DWORD GetExtentIdAt(size_t i) const { return ids[i]; }
+    size_t AddExtent(DWORD id){ ids.push_back(id); return ids.size()-1; }
+    int FindExtent(DWORD id) const {
+        for (size_t i=0;i<ids.size();++i) if (ids[i]==id) return static_cast<int>(i);
+        return -1;
+    }
+};
+struct MovieProject {
+    ProjectTimeline m_arrTimelines[6];
+    HRESULT ReadEffectsElement(IXmlReader* pReader);
+};
+'''
+        self.compile_run(shim + cpp + r'''
+static IXmlReader makeReader(const std::vector<FakeNode>& nodes){
+    IXmlReader r; r.nodes=nodes; return r;
+}
+static FakeNode elem(const wchar_t* name, const wchar_t* extentId=nullptr){
+    FakeNode n; n.type=XmlNodeType_Element; n.name=name;
+    n.hasExtentId=(extentId!=nullptr); if (extentId) n.extentId=extentId;
+    return n;
+}
+static FakeNode endElem(){ FakeNode n; n.type=XmlNodeType_EndElement; n.name=L"effects"; n.hasExtentId=false; return n; }
+// Original nested-scan algorithm.
+static void referenceReadEffects(MovieProject& proj, IXmlReader* pReader){
+    XmlNodeType nodeType;
+    while (pReader->Read(&nodeType)==S_OK){
+        if (nodeType==XmlNodeType_EndElement) break;
+        if (nodeType==XmlNodeType_Element){
+            LPCWSTR name=nullptr;
+            HRESULT hr=pReader->GetLocalName(&name,nullptr);
+            if (FAILED(hr)||!name) continue;
+            if (std::wcscmp(name,L"effect")==0){
+                LPCWSTR value=nullptr;
+                hr=XmlReaderGetAttribute(pReader,L"extentId",&value);
+                if (SUCCEEDED(hr)&&value){
+                    DWORD id=static_cast<DWORD>(_wtol(value));
+                    for (int t=0;t<6;++t){
+                        if (proj.m_arrTimelines[t].FindExtent(id)>=0){
+                            proj.m_arrTimelines[t].AddExtent(id);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+static void check(const std::vector<DWORD> initial[6], const std::vector<FakeNode>& nodes){
+    MovieProject a,b;
+    for (int t=0;t<6;++t){ a.m_arrTimelines[t].ids=initial[t]; b.m_arrTimelines[t].ids=initial[t]; }
+    IXmlReader ra=makeReader(nodes), rb=makeReader(nodes);
+    HRESULT hr=a.ReadEffectsElement(&ra);
+    assert(hr==S_OK);
+    referenceReadEffects(b,&rb);
+    for (int t=0;t<6;++t)
+        assert(a.m_arrTimelines[t].ids==b.m_arrTimelines[t].ids);
+}
+int main(){
+    std::vector<DWORD> empty[6];
+    // No timelines, no effects.
+    check(empty,{});
+    // No timelines, effects are skipped.
+    check(empty,{elem(L"effect",L"1"),endElem()});
+    // Single extent, single effect appends a duplicate.
+    std::vector<DWORD> one[6]; one[0]={1};
+    check(one,{elem(L"effect",L"1"),endElem()});
+    // Effect id owned by a later track.
+    std::vector<DWORD> later[6]; later[2]={7};
+    check(later,{elem(L"effect",L"7"),endElem()});
+    // Duplicate id across tracks: first track wins.
+    std::vector<DWORD> cross[6]; cross[0]={5}; cross[3]={5};
+    check(cross,{elem(L"effect",L"5"),elem(L"effect",L"5"),endElem()});
+    // Duplicate id within a track, missing ids, non-effect elements.
+    std::vector<DWORD> dup[6]; dup[1]={9,9,2};
+    check(dup,{elem(L"other",L"9"),elem(L"effect",L"9"),elem(L"effect",L"99"),
+               elem(L"effect"),elem(L"effect",L"2"),endElem(),elem(L"effect",L"9")});
+    // Boundary ids.
+    std::vector<DWORD> bound[6]; bound[0]={0}; bound[5]={0xffffffffu};
+    check(bound,{elem(L"effect",L"0"),elem(L"effect",L"4294967295"),endElem()});
+    // Larger deterministic case.
+    std::vector<DWORD> big[6];
+    for (int t=0;t<6;++t)
+        for (DWORD i=0;i<40;++i)
+            big[t].push_back(static_cast<DWORD>(t*100+i));
+    std::vector<FakeNode> nodes;
+    for (DWORD i=0;i<200;++i){
+        wchar_t buf[32]; std::swprintf(buf,32,L"%u",static_cast<unsigned>((i*13)%600));
+        nodes.push_back(elem(L"effect",buf));
+    }
+    nodes.push_back(endElem());
+    check(big,nodes);
+    return 0;
+}
+''')
+
     def test_clipboard_serialize_selection_index_equivalence(self):
         cpp = body(source('src/MovieMakerCore/SundanceApp/ClipboardManager.cpp'),
                    'HRESULT ClipboardManager::SerializeSelection()',

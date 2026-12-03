@@ -164,6 +164,37 @@ None are configured in this repo — there is no clang-format/clang-tidy/
 - **Comments:** match the existing "recreation notes" style referencing the
   original binary where relevant. Do not add gratuitous comments.
 
+## Commit Messages
+
+All commits **MUST** follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
+(`en/` always redirects to the newest version). Use the **latest published
+version**, not memory: fetch the spec in your AI sandbox before writing the
+message, e.g.
+
+```bash
+curl -s https://api.github.com/repos/conventional-commits/conventionalcommits.org/contents/content/v1.0.0/index.md \
+  | python3 -c 'import sys,json,base64;print(base64.b64decode(json.load(sys.stdin)["content"]).decode())'
+```
+
+If a newer version exists under `content/` in that repo, follow the newer one.
+Only if your sandbox cannot reach GitHub/the website: say so, follow the spec as
+last remembered, and prefer the examples below.
+
+- Header: `<type>[optional scope][!]: <description>` — imperative, lowercase,
+  no trailing period. Default types: `feat`, `fix`, `docs`, `style`,
+  `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
+- Scopes: a `src/` module name (`core`, `WLXVideoTrim`), or `build`, `tests`,
+  `tools`, `docs`, `ci`, `submodules`.
+- Breaking changes: `!` after the type/scope **and** a `BREAKING CHANGE:` footer.
+- Body/footers after one blank line for rationale and refs (`Refs: #123`).
+- Squash-merged PRs inherit the PR title — title PRs conventionally too.
+
+```
+feat(WLXMP4Parser): reject moov boxes with more than 1024 traks
+fix(core): return E_FAIL instead of S_FALSE from clipboard flush
+docs(AGENTS): document commit message convention
+```
+
 ## Error Handling
 
 - Return `HRESULT` from every COM/factory/export surface. Check with `SUCCEEDED`;

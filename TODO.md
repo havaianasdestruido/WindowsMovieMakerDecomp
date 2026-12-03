@@ -952,3 +952,6 @@ analyzed binaries are tracked below:
    `StubDesign.md` defines when a stub is the final 1:1 behavior.
 4. **Never commit copyrighted binaries, disassembly listings, or Microsoft assets** — see
    Phase 0.
+5. **Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)**
+   (`<type>[scope][!]: <description>`). Use the latest published version; fetch it in your AI
+   sandbox first — see "Commit Messages" in `AGENTS.md`.

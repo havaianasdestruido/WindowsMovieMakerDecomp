@@ -14,8 +14,76 @@
 
 #include "PublishJob.h"
 #include "PublishClasses.h"
+#include "../HMREngine/DXResources/EngineDX.h"
+#include "../HMREngine/Engine.h"
+#include "../StoryboardManager/StoryboardManager.h"
 #include <algorithm>
 #include <process.h>
+
+// Bounds for the offline encode path. The project file is not a trusted
+// input; cap dimensions and duration so a hostile project cannot force an
+// unbounded render/encode pass.
+static const DWORD    kMaxEncodeDimension   = 4096;
+static const LONGLONG kMaxEncodeDurationHns = 4LL * 3600LL * 10000000LL; // 4 hours
+
+// ============================================================================
+// BGRA -> NV12 conversion (BT.601, 8-bit, 2x2 chroma average)
+// ============================================================================
+static void FillNv12FromBgra(const BYTE* pBgra, UINT cbRowPitch,
+    DWORD dwWidth, DWORD dwHeight, BYTE* pYuv, size_t cbYuv)
+{
+    const DWORD cx2 = (dwWidth + 1) >> 1;
+    const DWORD cy2 = (dwHeight + 1) >> 1;
+    const size_t cbYPlane = static_cast<size_t>(dwWidth) * dwHeight;
+    const size_t cbUVStride = static_cast<size_t>(cx2) * 2;
+
+    if (cbYuv < cbYPlane + static_cast<size_t>(cy2) * cbUVStride)
+        return;
+
+    for (DWORD y = 0; y < dwHeight; ++y)
+    {
+        const BYTE* pRow = pBgra + static_cast<size_t>(y) * cbRowPitch;
+        BYTE* pY = pYuv + static_cast<size_t>(y) * dwWidth;
+        for (DWORD x = 0; x < dwWidth; ++x)
+        {
+            const BYTE B = pRow[x * 4 + 0];
+            const BYTE G = pRow[x * 4 + 1];
+            const BYTE R = pRow[x * 4 + 2];
+            const int nY = ((66 * R + 129 * G + 25 * B + 128) >> 8) + 16;
+            pY[x] = static_cast<BYTE>(nY > 255 ? 255 : (nY < 0 ? 0 : nY));
+        }
+    }
+
+    for (DWORD cy = 0; cy < cy2; ++cy)
+    {
+        const DWORD y0 = (cy * 2 < dwHeight) ? cy * 2 : dwHeight - 1;
+        const DWORD y1 = (cy * 2 + 1 < dwHeight) ? cy * 2 + 1 : y0;
+        const BYTE* pRow0 = pBgra + static_cast<size_t>(y0) * cbRowPitch;
+        const BYTE* pRow1 = pBgra + static_cast<size_t>(y1) * cbRowPitch;
+        BYTE* pC = pYuv + cbYPlane + static_cast<size_t>(cy) * cbUVStride;
+
+        for (DWORD cx = 0; cx < cx2; ++cx)
+        {
+            const DWORD x0 = (cx * 2 < dwWidth) ? cx * 2 : dwWidth - 1;
+            const DWORD x1 = (cx * 2 + 1 < dwWidth) ? cx * 2 + 1 : x0;
+
+            const BYTE B00 = pRow0[x0 * 4 + 0], G00 = pRow0[x0 * 4 + 1], R00 = pRow0[x0 * 4 + 2];
+            const BYTE B01 = pRow0[x1 * 4 + 0], G01 = pRow0[x1 * 4 + 1], R01 = pRow0[x1 * 4 + 2];
+            const BYTE B10 = pRow1[x0 * 4 + 0], G10 = pRow1[x0 * 4 + 1], R10 = pRow1[x0 * 4 + 2];
+            const BYTE B11 = pRow1[x1 * 4 + 0], G11 = pRow1[x1 * 4 + 1], R11 = pRow1[x1 * 4 + 2];
+
+            const int R = (R00 + R01 + R10 + R11 + 2) >> 2;
+            const int G = (G00 + G01 + G10 + G11 + 2) >> 2;
+            const int B = (B00 + B01 + B10 + B11 + 2) >> 2;
+
+            const int nCb = ((-38 * R - 74 * G + 112 * B + 128) >> 8) + 128;
+            const int nCr = ((112 * R - 94 * G - 18 * B + 128) >> 8) + 128;
+
+            pC[cx * 2 + 0] = static_cast<BYTE>(nCb > 255 ? 255 : (nCb < 0 ? 0 : nCb));
+            pC[cx * 2 + 1] = static_cast<BYTE>(nCr > 255 ? 255 : (nCr < 0 ? 0 : nCr));
+        }
+    }
+}
 
 // ============================================================================
 // PublishProgressCallBack implementation
@@ -46,6 +114,7 @@ PublishJob::PublishJob()
     , m_flUploadProgress(0.0f)
     , m_bCancelled(false)
     , m_bPaused(false)
+    , m_bEncodeDXFailed(false)
     , m_pCallback(nullptr)
 {
 }
@@ -297,6 +366,97 @@ float PublishJob::GetUploadProgress() const throw()
     return m_flUploadProgress;
 }
 
+// ============================================================================
+// RenderTimelineFrame
+// ============================================================================
+// Renders a single timeline frame at dblTimeSec into a caller-provided NV12
+// buffer through the HMREngine DX encode target. The GPU path is best-effort:
+// when the device cannot be created or the frame cannot be read back, the
+// buffer is zeroed (black) instead of failing the encode or emitting
+// synthetic data.
+//
+HRESULT PublishJob::RenderTimelineFrame(double dblTimeSec, DWORD dwWidth,
+    DWORD dwHeight, BYTE* pYuv, DWORD cbYuv)
+{
+    if (!pYuv)
+        return E_POINTER;
+    if (dwWidth == 0 || dwHeight == 0 ||
+        dwWidth > kMaxEncodeDimension || dwHeight > kMaxEncodeDimension)
+        return E_INVALIDARG;
+
+    const size_t cbYPlane = static_cast<size_t>(dwWidth) * dwHeight;
+    const size_t cbUVPlane = static_cast<size_t>((dwWidth + 1) / 2) *
+                             static_cast<size_t>((dwHeight + 1) / 2) * 2;
+    const size_t cbRequired = cbYPlane + cbUVPlane;
+
+    if (cbYuv < cbRequired)
+        return E_INVALIDARG;
+
+    // Lazily create the headless DX encode target on the first frame. The
+    // engine is created on this (worker) thread; RenderFrame needs no window.
+    if (!m_spEncodeDX && !m_bEncodeDXFailed)
+    {
+        HMREngine::EngineDesc desc;
+        desc.width = dwWidth;
+        desc.height = dwHeight;
+        desc.windowed = true;
+        desc.vsync = false;
+
+        std::unique_ptr<HMREngine::DX::EncodeDX> spDX(
+            new (std::nothrow) HMREngine::DX::EncodeDX());
+        if (spDX)
+        {
+            HRESULT hrInit = spDX->InitializeDevice(desc);
+            if (SUCCEEDED(hrInit))
+                hrInit = spDX->BeginEncode(dwWidth, dwHeight, 30);
+            if (SUCCEEDED(hrInit))
+                m_spEncodeDX = std::move(spDX);
+            else
+                m_bEncodeDXFailed = true;
+        }
+        else
+        {
+            m_bEncodeDXFailed = true;
+        }
+    }
+
+    if (!m_spEncodeDX)
+    {
+        ZeroMemory(pYuv, cbRequired);
+        return S_OK;
+    }
+
+    HRESULT hr = m_spEncodeDX->RenderFrame(dblTimeSec);
+    if (SUCCEEDED(hr))
+    {
+        CComPtr<ID3D11Texture2D> spTex;
+        hr = m_spEncodeDX->ReadBackBuffer(&spTex);
+        if (SUCCEEDED(hr))
+        {
+            void* pData = nullptr;
+            UINT cbRowPitch = 0;
+            hr = m_spEncodeDX->MapBuffer(&pData, &cbRowPitch);
+            if (SUCCEEDED(hr))
+            {
+                FillNv12FromBgra(static_cast<const BYTE*>(pData), cbRowPitch,
+                                 dwWidth, dwHeight, pYuv, cbRequired);
+                m_spEncodeDX->UnmapBuffer();
+            }
+        }
+    }
+
+    if (FAILED(hr))
+    {
+        ZeroMemory(pYuv, cbRequired);
+        m_bEncodeDXFailed = true;
+    }
+
+    return S_OK;
+}
+
+// ============================================================================
+// PublishJob::Encode
+// ============================================================================
 HRESULT PublishJob::Encode()
 {
     if (m_pCallback)
@@ -522,9 +682,32 @@ HRESULT PublishJob::Encode()
 
         if (SUCCEEDED(hr))
         {
-            const DWORD dwFrameCount = 90;
             const LONGLONG llFrameDuration = 10 * 1000 * 1000 / 30;
-            const LONGLONG llTotalDuration = static_cast<LONGLONG>(dwFrameCount) * llFrameDuration;
+
+            // Frame count from the current project timeline when available;
+            // falls back to the original fixed 90-frame default. Encode at
+            // the fixed 30 fps cadence matching the SinkWriter media types
+            // and the 1470-sample audio chunks.
+            LONGLONG llDurationHns = 0;
+
+            StoryboardManager::StoryboardManager& sm =
+                StoryboardManager::StoryboardManager::GetInstance();
+            StoryboardManager::MovieProject* pProject = sm.GetProject();
+            if (pProject)
+                llDurationHns = sm.GetTotalDurationHns();
+
+            if (llDurationHns <= 0)
+                llDurationHns = static_cast<LONGLONG>(90) * llFrameDuration;
+            else if (llDurationHns > kMaxEncodeDurationHns)
+                llDurationHns = kMaxEncodeDurationHns;
+
+            const DWORD dwFrameCount = (llDurationHns <= 0)
+                ? 90
+                : static_cast<DWORD>(
+                    (static_cast<UINT64>(llDurationHns) + llFrameDuration - 1) / llFrameDuration);
+
+            const size_t cbYuvRequired = static_cast<size_t>(m_dwWidth) * m_dwHeight +
+                static_cast<size_t>((m_dwWidth + 1) / 2) * static_cast<size_t>((m_dwHeight + 1) / 2) * 2;
 
             for (DWORD i = 0; i < dwFrameCount && SUCCEEDED(hr); ++i)
             {
@@ -538,7 +721,17 @@ HRESULT PublishJob::Encode()
                 while (m_bPaused)
                     ::Sleep(100);
 
-                DWORD cbBuffer = m_dwWidth * m_dwHeight * 2;
+                if (m_bCancelled)
+                {
+                spSinkWriter.p->Finalize();
+                MFShutdown();
+                return E_ABORT;
+                }
+
+                const LONGLONG llTimeHns = i * llFrameDuration;
+                const double dblTimeSec = static_cast<double>(llTimeHns) / 10000000.0;
+
+                DWORD cbBuffer = static_cast<DWORD>(cbYuvRequired);
                 CComPtr<IMFSample> spVideoSample;
                 hr = MFCreateSample(&spVideoSample);
                 if (SUCCEEDED(hr))
@@ -550,17 +743,15 @@ HRESULT PublishJob::Encode()
                     if (SUCCEEDED(hr))
                     {
                         BYTE* pData = nullptr;
-                        hr = spBuffer.p->Lock(&pData, nullptr, &cbBuffer);
+                        DWORD cbMax = 0;
+                        hr = spBuffer.p->Lock(&pData, &cbMax, nullptr);
                         if (SUCCEEDED(hr))
                         {
-                            const BYTE yVal = static_cast<BYTE>((i * 255) / dwFrameCount);
-                            DWORD dwPixels = m_dwWidth * m_dwHeight;
-                            BYTE* pY = pData;
-                            for (DWORD p = 0; p < dwPixels; ++p)
-                                pY[p] = yVal;
-
+                            hr = RenderTimelineFrame(dblTimeSec, m_dwWidth, m_dwHeight,
+                                                     pData, cbMax);
                             spBuffer.p->Unlock();
-                            spBuffer.p->SetCurrentLength(cbBuffer);
+                            if (SUCCEEDED(hr))
+                                spBuffer.p->SetCurrentLength(cbBuffer);
                         }
                     }
 

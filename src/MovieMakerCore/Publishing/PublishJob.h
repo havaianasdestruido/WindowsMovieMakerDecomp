@@ -25,6 +25,14 @@
 
 class PublishBackgroundWorker;
 
+namespace HMREngine
+{
+    namespace DX
+    {
+        class EncodeDX;
+    }
+}
+
 // ============================================================================
 // PublishJobStatus enum
 // ============================================================================
@@ -127,6 +135,12 @@ private:
     HRESULT Encode();
     HRESULT Upload();
 
+    // Per-frame timeline render into an NV12 buffer via the HMREngine DX
+    // encode target. Falls back to black frames when the GPU path is
+    // unavailable; never emits synthetic gradient data.
+    HRESULT RenderTimelineFrame(double dblTimeSec, DWORD dwWidth, DWORD dwHeight,
+                                BYTE* pYuv, DWORD cbYuv);
+
     DWORD              m_dwJobId;
     ATL::CString       m_strJobName;
     ATL::CString       m_strInputPath;
@@ -145,6 +159,9 @@ private:
     float              m_flUploadProgress;
     bool               m_bCancelled;
     bool               m_bPaused;
+
+    std::unique_ptr<HMREngine::DX::EncodeDX> m_spEncodeDX;
+    bool               m_bEncodeDXFailed;
 
     PublishProgressCallBack* m_pCallback; // not owned
 };

@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      # Primary checkout with all submodules (apps/, tests/mmr-*).
+      # continue-on-error: submodules live at github.com/havaianasdestruido/;
+      # a submodule fetch failure must NOT abort the main build. Missing
+      # submodule OUTPUTS (the contract suite) are gated in the test step.
+      - name: Checkout with submodules (best-effort)
+        uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          submodules: recursive
+
+      # Belt-and-braces re-init for anything checkout skipped. Never fatal
+      # here; absence of tests/mmr-python/run_tests.py fails the suite step.
+      - name: Fallback submodule init (best-effort)
+        shell: pwsh
+        continue-on-error: true
+        run: git submodule update --init --recursive
+
+      - name: Add VS2022 MSBuild to PATH
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+          if (-not $msbuild) { throw "MSBuild.exe not found via vswhere" }
+          Write-Host "MSBuild: $msbuild"
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $msbuild)
+
+      # Standard windows-latest images already ship VC.ATL; this only runs if
+      # vswhere reports it missing, then adds it via the VS installer.
+      - name: Ensure ATL component (Microsoft.VisualStudio.Component.VC.ATL)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $install = & $vswhere -latest -products * -property installationPath
+          if (-not $install) { throw "No Visual Studio install found via vswhere" }
+          $hasAtl = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.ATL -property installationPath
+          if ($hasAtl) {
+            Write-Host "ATL already installed; nothing to do."
+          } else {
+            Write-Host "Installing Microsoft.VisualStudio.Component.VC.ATL..."
+            $setup = Join-Path (Split-Path $vswhere) "setup.exe"
+            & $setup modify --installPath $install --add Microsoft.VisualStudio.Component.VC.ATL --quiet --norestart
+            if ($LASTEXITCODE -ne 0) { throw "ATL install failed (exit $LASTEXITCODE)" }
+            Write-Host "ATL installed."
+          }
+
+      - name: Ensure CMake >= 3.20
+        shell: pwsh
+        run: |
+          $ver = & cmake --version
+          $m = [regex]::Match(($ver | Select-Object -First 1), 'cmake version ([0-9]+\.[0-9]+)')
+          if (-not $m.Success) { throw "Could not parse cmake --version" }
+          if ([version]$m.Groups[1].Value -lt [version]'3.20') {
+            Write-Host "cmake $($m.Groups[1].Value) too old; installing via choco."
+            & choco install cmake --installargs "ADD_CMAKE_TO_PATH=System" -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "cmake install via choco failed" }
+            Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\CMake\bin"
+          } else {
+            Write-Host "cmake $($m.Groups[1].Value) is fine."
+          }
+
+      - name: Configure x86 build
+        shell: pwsh
+        run: |
+          & cmake -S . -B build -G "Visual Studio 17 2022" -A Win32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Debug
+        shell: pwsh
+        run: |
+          & cmake --build build --config Debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # python32/ is gitignored so it never exists on a fresh runner. The
+      # contract suite loads 32-bit DLLs via ctypes, so the interpreter MUST
+      # be x86 -- setup-python with architecture: x86 is the one robust way.
+      - name: Set up 32-bit Python (x86)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x86
+
+      - name: Contract suite (tests/mmr-python)
+        shell: pwsh
+        env:
+          # overrides run_tests.py default of build_clean\bin\Debug (stubs)
+          WMMR_DLL_DIR: ${{ github.workspace }}\build\bin\Debug
+        run: |
+          $suite = "tests/mmr-python/run_tests.py"
+          if (-not (Test-Path -LiteralPath $suite)) {
+            Write-Host "::error::tests/mmr-python/run_tests.py missing -- submodule checkout failed. Contract suite gate FAILED because its outputs are required."
+            exit 1
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $env:WMMR_DLL_DIR "MovieMakerCore.dll"))) {
+            Write-Host "::error::MovieMakerCore.dll not found under $env:WMMR_DLL_DIR -- build output missing."
+            exit 1
+          }
+          Write-Host "WMMR_DLL_DIR=$env:WMMR_DLL_DIR"
+          & python "tests/mmr-python/run_tests.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: CTest
+        shell: pwsh
+        run: |
+          & ctest --test-dir build -C Debug --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

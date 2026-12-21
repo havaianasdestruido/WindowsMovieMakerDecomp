@@ -559,6 +559,114 @@ private:
 };
 
 // ----------------------------------------------------------------------------
+// CEnumMediaTypes -- IEnumMediaTypes over a snapshot of a single AM_MEDIA_TYPE
+// (deep-copied at construction, clone shares the enumeration position). Bridge
+// pins are format-agnostic until a connection fixes the type, so enumeration
+// yields that negotiated type, or an empty enumeration beforehand. Mirrors the
+// DirectShow CEnumMediaTypes contract.
+// ----------------------------------------------------------------------------
+class CEnumMediaTypes : public IEnumMediaTypes
+{
+public:
+    CEnumMediaTypes(const AM_MEDIA_TYPE* pmt)
+        : m_cRef(1)
+        , m_bServed(FALSE)
+        , m_hrInit(S_OK)
+    {
+        ZeroMemory(&m_mt, sizeof(m_mt));
+        if (pmt != NULL && pmt->majortype != GUID_NULL)
+            m_hrInit = FillAMMediaType(pmt, &m_mt);
+    }
+
+    ~CEnumMediaTypes()
+    {
+        FreeAMMediaType(&m_mt);
+    }
+
+    // IUnknown
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv)
+    {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IEnumMediaTypes)
+        {
+            *ppv = static_cast<IEnumMediaTypes*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = NULL;
+        return E_NOINTERFACE;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_cRef); }
+
+    STDMETHODIMP_(ULONG) Release()
+    {
+        ULONG ulRef = InterlockedDecrement(&m_cRef);
+        if (ulRef == 0) delete this;
+        return ulRef;
+    }
+
+    // IEnumMediaTypes
+    STDMETHODIMP Next(ULONG cMediaTypes, AM_MEDIA_TYPE** ppMediaTypes, ULONG* pcFetched)
+    {
+        if (!ppMediaTypes) return E_POINTER;
+        if (!pcFetched && cMediaTypes > 1) return E_POINTER;
+        if (pcFetched) *pcFetched = 0;
+        for (ULONG i = 0; i < cMediaTypes; ++i)
+            ppMediaTypes[i] = NULL;
+
+        if (FAILED(m_hrInit)) return m_hrInit;
+
+        if (cMediaTypes == 0) return S_OK;
+        if (m_bServed || m_mt.majortype == GUID_NULL) return S_FALSE;
+
+        HRESULT hr = CopyAMMediaType(&m_mt, &ppMediaTypes[0]);
+        if (FAILED(hr)) return hr;
+        m_bServed = TRUE;
+        if (pcFetched) *pcFetched = 1;
+        return S_OK;
+    }
+
+    STDMETHODIMP Skip(ULONG cMediaTypes)
+    {
+        if (cMediaTypes == 0) return S_OK;
+        if (m_bServed || m_mt.majortype == GUID_NULL) return S_FALSE;
+        m_bServed = TRUE;
+        return (cMediaTypes == 1) ? S_OK : S_FALSE;
+    }
+
+    STDMETHODIMP Reset()
+    {
+        m_bServed = FALSE;
+        return S_OK;
+    }
+
+    STDMETHODIMP Clone(IEnumMediaTypes** ppEnum)
+    {
+        if (!ppEnum) return E_POINTER;
+        *ppEnum = NULL;
+        if (FAILED(m_hrInit)) return m_hrInit;
+        CEnumMediaTypes* pEnum = new CEnumMediaTypes(&m_mt);
+        if (!pEnum) return E_OUTOFMEMORY;
+        if (FAILED(pEnum->m_hrInit))
+        {
+            HRESULT hr = pEnum->m_hrInit;
+            pEnum->Release();
+            return hr;
+        }
+        pEnum->m_bServed = m_bServed; // clone continues from the current position
+        *ppEnum = pEnum;
+        return S_OK;
+    }
+
+private:
+    LONG            m_cRef;
+    AM_MEDIA_TYPE   m_mt;
+    BOOL            m_bServed;
+    HRESULT         m_hrInit;
+};
+
+// ----------------------------------------------------------------------------
 // CMFVideoOutputPin -- DirectShow output pin that pushes MF video samples into
 // a connected renderer (the MF->DS half of the bridge, e.g. EVR).
 // ----------------------------------------------------------------------------
@@ -767,14 +875,20 @@ public:
         return S_OK;
     }
 
-    STDMETHODIMP EnumMediaTypes(IEnumMediaTypes** /*ppEnum*/)
+    STDMETHODIMP EnumMediaTypes(IEnumMediaTypes** ppEnum)
     {
-        // No preferred media types; the connection is driven by ReceiveConnection.
-        return E_NOTIMPL;
+        if (!ppEnum) return E_POINTER;
+        *ppEnum = NULL;
+        CEnumMediaTypes* pEnum = new CEnumMediaTypes(&m_mt);
+        if (!pEnum) return E_OUTOFMEMORY;
+        *ppEnum = pEnum;
+        return S_OK;
     }
 
     STDMETHODIMP QueryInternalConnections(IPin** /*apPin*/, ULONG* /*nPin*/)
     {
+        // Leaf pin, no internal connections: E_NOTIMPL is the strmbase
+        // CBasePin contract the graph builder treats as "no internal pins".
         return E_NOTIMPL;
     }
 
@@ -942,14 +1056,20 @@ public:
         return S_OK;
     }
 
-    STDMETHODIMP EnumMediaTypes(IEnumMediaTypes** /*ppEnum*/)
+    STDMETHODIMP EnumMediaTypes(IEnumMediaTypes** ppEnum)
     {
-        // No preferred media types; we accept the negotiated source type.
-        return E_NOTIMPL;
+        if (!ppEnum) return E_POINTER;
+        *ppEnum = NULL;
+        CEnumMediaTypes* pEnum = new CEnumMediaTypes(&m_mt);
+        if (!pEnum) return E_OUTOFMEMORY;
+        *ppEnum = pEnum;
+        return S_OK;
     }
 
     STDMETHODIMP QueryInternalConnections(IPin** /*apPin*/, ULONG* /*nPin*/)
     {
+        // Leaf pin, no internal connections: E_NOTIMPL is the strmbase
+        // CBasePin contract the graph builder treats as "no internal pins".
         return E_NOTIMPL;
     }
 
@@ -963,9 +1083,11 @@ public:
     // IMemInputPin
     STDMETHODIMP GetAllocator(IMemAllocator** ppAllocator)
     {
-        // We do not provide an allocator; the upstream filter supplies one.
-        if (ppAllocator) *ppAllocator = NULL;
-        return E_NOTIMPL;
+        // No preferred allocator: S_FALSE + NULL tells the upstream output pin
+        // to create its own (strmbase CBaseInputPin::GetAllocator behavior).
+        if (!ppAllocator) return E_POINTER;
+        *ppAllocator = NULL;
+        return S_FALSE;
     }
 
     STDMETHODIMP NotifyAllocator(IMemAllocator* /*pAllocator*/, BOOL /*bReadOnly*/)

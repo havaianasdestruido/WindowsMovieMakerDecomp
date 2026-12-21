@@ -42,6 +42,14 @@
 #include <cstddef>
 
 // ============================================================================
+// Bounds
+//
+// The add-in directory is per-user writable input; the scan stops loading
+// once this many DLLs have been successfully loaded.
+// ============================================================================
+#define SUNDANCE_ADDIN_MAX_LOADED 256
+
+// ============================================================================
 // SundanceAddInManager
 // ============================================================================
 // Owns nothing but the list of loaded add-ins. The ISundanceAddInHost
@@ -102,7 +110,11 @@ public:
                 continue;
 
             if (SUCCEEDED(LoadSingleDll(szDllPath)))
+            {
                 ++cLoaded;
+                if (cLoaded >= SUNDANCE_ADDIN_MAX_LOADED)
+                    break;
+            }
 
         } while (::FindNextFileW(hFind, &fd));
 

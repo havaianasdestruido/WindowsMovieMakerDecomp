@@ -11,11 +11,16 @@
  *   - The host interface implemented by the app (ISundanceAddInHost)
  *   - The DLL entry point the loader queries (SundanceAddInCreateAddIn)
  *
- * Add-ins are loaded the same way the original binary loaded them: by
- * directory scan + LoadLibrary/GetProcAddress (see QUIRKS.md item 3).
- * They are intentionally NOT COM objects -- no CLSID, no registry entry.
- * A DLL in the add-in directory that exports the entry point is loaded;
- * everything else is ignored.
+ * This host surface is a recreation. Binary analysis of the reference
+ * (16.4.3528.331) found no directory-scan add-in host: the reference
+ * extensibility is the publish/subscribe plugin system
+ * (WLXMediaPublishSubscribe + the Facebook/Flickr/Vimeo/YouTube .NET
+ * publisher DLLs), which loads via COM interop and the registry -- not by
+ * directory scan. The loader below is therefore inert by default: the
+ * add-in directory is empty unless a user populates it. Add-ins are
+ * intentionally NOT COM objects -- no CLSID, no registry entry. A DLL in
+ * the add-in directory that exports the entry point is loaded; everything
+ * else is ignored.
  *
  * Built with MSVC 11.0 (VS2012), targets Windows 6.2+ (Win8+).
  * Written in C++14; safe for MSVC and for plain C-aware consumers of
@@ -172,15 +177,12 @@ SUNDANCE_ADDIN_API HRESULT WINAPI SundanceAddInCreateAddIn(
     ISundanceAddInHost*      pHost,
     SundanceAddInContract*   pContract);
 
-// Legacy entry-point symbol. The original binary probed an export named
-// SundanceAddInInitialize / SundanceAddInShutdown, but that ABI passed a
-// concrete SundanceAppMain* pointer and was never a stable contract. The
-// loader still probes "SundanceAddInInitialize" as a fallback symbol for
-// the SAME signature as SundanceAddInCreateAddIn (host + versioned
-// contract). Add-ins built against this header should use
-// SundanceAddInCreateAddIn. A legacy "SundanceAddInShutdown" free export,
-// if present, is NOT called -- shutdown is driven by ISundanceAddIn::
-// OnShutdown.
+// Legacy entry-point symbol. Kept for add-ins built against early draft
+// headers: the loader probes "SundanceAddInInitialize" with the SAME
+// signature as SundanceAddInCreateAddIn (host + versioned contract).
+// Add-ins built against this header should use SundanceAddInCreateAddIn.
+// A free "SundanceAddInShutdown" export, if present, is NOT called --
+// shutdown is driven by ISundanceAddIn::OnShutdown.
 SUNDANCE_ADDIN_API HRESULT WINAPI SundanceAddInInitialize(
     ISundanceAddInHost*      pHost,
     SundanceAddInContract*   pContract);

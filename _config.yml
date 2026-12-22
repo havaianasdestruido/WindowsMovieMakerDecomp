@@ -2,7 +2,10 @@
 title: WindowsMovieMakerDecomp
 tagline: Windows Live Movie Maker 2012 (codename Sundance) reconstructed from binary analysis as C++14 / ATL / WTL source, and fully documented.
 description: Windows Live Movie Maker 2012 (codename Sundance) reconstructed from binary analysis as C++14 / ATL / WTL source, matching MSVC 11.0 binaries with 116 verified contract tests.
-url: "https://havaianasdestruido.github.io"
+# Every canonical URL is url + baseurl. The domain belongs to the
+# havaianasdestruido.github.io user site; this repo is served under its own path
+# there, so baseurl must stay and no CNAME file may be added here.
+url: "https://pato.is-a.dev"
 baseurl: "/WindowsMovieMakerDecomp"
 
 # Author / Repository Info

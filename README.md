@@ -70,7 +70,7 @@ regression oracle for the DLL surfaces (see `tests/mmr-python/README.md`).
 Full codebase documentation (every module, subsystem, test harness, and tool) is
 available as a [Docusaurus](https://docusaurus.io/) site:
 
-> **Read it online:** https://havaianasdestruido.github.io/WindowsMovieMakerDecomp/
+> **Read it online:** https://pato.is-a.dev/WindowsMovieMakerDecomp/
 
 Run it locally:
 

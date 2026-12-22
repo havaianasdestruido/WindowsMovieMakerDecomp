@@ -10,6 +10,12 @@ const darkCodeTheme = themes.vsDark;
 // override the base URL (e.g. WMMR_DOCS_BASE_URL=/docs/ or /).
 const baseUrl = process.env.WMMR_DOCS_BASE_URL || '/WindowsMovieMakerDecomp/docs/';
 
+// Origin for canonical, hreflang, Open Graph and sitemap URLs. Must match `url` in
+// ../_config.yml and the host that actually serves the pages: a canonical that
+// redirects back to its own page keeps that page out of Google's index.
+const siteUrl = 'https://pato.is-a.dev';
+const mainSiteUrl = `${siteUrl}/WindowsMovieMakerDecomp/`;
+
 /** @type {import('@docusaurus/types').Config} */
 const config = {
   title: 'WindowsMovieMakerDecomp Docs',
@@ -17,7 +23,7 @@ const config = {
     'Windows Live Movie Maker 2012 (codename Sundance) reconstructed from binary analysis as C++14 / ATL / WTL source, and fully documented.',
 
   // GitHub Pages hosting (project site).
-  url: 'https://havaianasdestruido.github.io',
+  url: siteUrl,
   baseUrl,
 
   // Used by `docusaurus deploy` and GitHub Pages publishing.
@@ -82,12 +88,12 @@ const config = {
         logo: {
           alt: 'WindowsMovieMakerDecomp logo',
           src: 'img/logo.svg',
-          href: 'https://havaianasdestruido.github.io/WindowsMovieMakerDecomp/',
+          href: mainSiteUrl,
           target: '_self',
         },
         items: [
           {
-            href: 'https://havaianasdestruido.github.io/WindowsMovieMakerDecomp/',
+            href: mainSiteUrl,
             label: '← Main Site',
             position: 'left',
             target: '_self',
@@ -130,7 +136,7 @@ const config = {
             items: [
               {
                 label: 'Main Site',
-                href: 'https://havaianasdestruido.github.io/WindowsMovieMakerDecomp/',
+                href: mainSiteUrl,
                 target: '_self',
               },
               {

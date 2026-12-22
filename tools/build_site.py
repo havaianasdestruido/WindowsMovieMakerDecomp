@@ -49,7 +49,7 @@ def build_jekyll_offline(baseurl: str = ""):
     context = {
         "site.title": "WindowsMovieMakerDecomp",
         "site.description": "Windows Live Movie Maker 2012 (codename Sundance) reconstructed from binary analysis as C++14 / ATL / WTL source, matching MSVC 11.0 binaries with 116 verified contract tests.",
-        "site.url": "https://havaianasdestruido.github.io",
+        "site.url": "https://pato.is-a.dev",
         "site.baseurl": baseurl,
         "site.repository_url": "https://github.com/havaianasdestruido/WindowsMovieMakerDecomp",
         "page.title": "Windows Live Movie Maker 2012 Source Reconstruction",

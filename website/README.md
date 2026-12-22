@@ -2,8 +2,8 @@
 
 This repository uses a two-tier static website architecture for GitHub Pages:
 
-1. **Primary Landing Page (Jekyll)**: Located at the repository root (`index.html`, `_layouts/`, `_includes/`, `assets/`, `_config.yml`). Serves `https://havaianasdestruido.github.io/WindowsMovieMakerDecomp/`.
-2. **Documentation Portal (Docusaurus)**: Located in `website/`. Serves all comprehensive documentation under `/docs/` at `https://havaianasdestruido.github.io/WindowsMovieMakerDecomp/docs/`.
+1. **Primary Landing Page (Jekyll)**: Located at the repository root (`index.html`, `_layouts/`, `_includes/`, `assets/`, `_config.yml`). Serves `https://pato.is-a.dev/WindowsMovieMakerDecomp/`.
+2. **Documentation Portal (Docusaurus)**: Located in `website/`. Serves all comprehensive documentation under `/docs/` at `https://pato.is-a.dev/WindowsMovieMakerDecomp/docs/`.
 
 ## Prerequisites
 
@@ -71,9 +71,15 @@ files and each page's `sidebar_position` front matter.
 
 The site deploys automatically on push to `main` via [`.github/workflows/docs.yml`](../.github/workflows/docs.yml):
 
-> https://havaianasdestruido.github.io/WindowsMovieMakerDecomp/
+> https://pato.is-a.dev/WindowsMovieMakerDecomp/
 
 Ensure **Repository Settings → Pages → Build and deployment → Source: GitHub Actions** is selected in GitHub settings.
+
+The `pato.is-a.dev` domain is configured on the `havaianasdestruido.github.io` user-site
+repository, and GitHub serves this project under `/WindowsMovieMakerDecomp/` on it. Keep that
+base path and do **not** add a `CNAME` file here. The origin used for canonical URLs is set in
+`_config.yml` (`url`), `website/docusaurus.config.js` (`siteUrl`) and `tools/build_site.py`
+(`site.url`); change them together.
 
 ## Dependency security review — #32 (2026-10-16)
 

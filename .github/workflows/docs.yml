@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - main
-    paths:
+    paths: &site_paths
       - 'website/**'
       - '_includes/**'
       - '_layouts/**'
@@ -13,7 +13,13 @@ on:
       - 'Gemfile'
       - 'Gemfile.lock'
       - 'index.html'
+      - 'tools/build_site.py'
+      - 'tools/check_canonical_urls.py'
       - '.github/workflows/docs.yml'
+  # Validate the assembled site (including its canonical URLs) on every pull
+  # request that touches it. Pull requests build but never deploy.
+  pull_request:
+    paths: *site_paths
   workflow_dispatch:
 
 permissions:
@@ -21,7 +27,7 @@ permissions:
 
 # Allow only one concurrent deployment, skipping queued runs of the same branch.
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -65,7 +71,13 @@ jobs:
           cp -r website/build/* _site/docs/
           touch _site/.nojekyll
 
+      # Every page must declare the pato.is-a.dev URL that actually serves it,
+      # and no generated file may fall back to the retired github.io host.
+      - name: Verify canonical URLs
+        run: python3 tools/check_canonical_urls.py _site
+
       - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
@@ -73,6 +85,7 @@ jobs:
   deploy:
     name: Deploy to GitHub Pages
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read

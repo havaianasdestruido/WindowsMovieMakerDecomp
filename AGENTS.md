@@ -29,7 +29,7 @@ analysis of the original MSVC-11 (VS2012) binaries.
 | `analysis/` | Gold-mine binary-analysis output, one directory per module (RTTI, exports, cross-DLL imports). Consult before writing real implementations. |
 | `tests/` | Test harnesses. `mmr-python` (ctypes contract suite, submodule), `mmr-gui` (WinForms browser, submodule), `mmr-cli` (.NET console twin, submodule) — plus per-module classic C++ test dirs (e.g. `tests/MovieMakerCore/test_core.cpp`). |
 | `apps/` | 10 consumer/exercise apps (submodules): photoviewer, transition-plugin, moviemaker-launcher, mediapublisher, video-trimmer, metadata-editor, slideshow-studio, face-tagger, movielibrary, pipeline-graph. |
-| `tools/` | `build.ps1` (configure/build wrapper), `diff_exports.py` (export-parity gate), `pe_analyzer.py`, `rtti_extractor.py`, `string_analyzer.py`, `resource_extractor.cpp` (DUI resource tool, own CMake project), `test_all.py` (launches MovieMaker.exe). |
+| `tools/` | `build.ps1` (configure/build wrapper), `diff_exports.py` (export-parity gate), `check_canonical_urls.py` (GitHub Pages canonical/sitemap audit; `url` + `baseurl` in `_config.yml` are the single origin), `pe_analyzer.py`, `rtti_extractor.py`, `string_analyzer.py`, `resource_extractor.cpp` (DUI resource tool, own CMake project), `test_all.py` (launches MovieMaker.exe). |
 | `python32/` | **Gitignored**, embedded 32-bit CPython 3.11.9 used to run the contract suite. Do not add to git. |
 | `build/` | Real build output (`bin/Debug/*.dll|*.exe`). Always the target for tests. |
 | `build_clean/`, `build64/`, `out/`, `cool/`, `intro/` | Gitignored scratch/alternate builds. |

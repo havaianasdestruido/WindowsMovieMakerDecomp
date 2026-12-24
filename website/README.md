@@ -75,11 +75,24 @@ The site deploys automatically on push to `main` via [`.github/workflows/docs.ym
 
 Ensure **Repository Settings → Pages → Build and deployment → Source: GitHub Actions** is selected in GitHub settings.
 
-The `pato.is-a.dev` domain is configured on the `havaianasdestruido.github.io` user-site
-repository, and GitHub serves this project under `/WindowsMovieMakerDecomp/` on it. Keep that
-base path and do **not** add a `CNAME` file here. The origin used for canonical URLs is set in
-`_config.yml` (`url`), `website/docusaurus.config.js` (`siteUrl`) and `tools/build_site.py`
-(`site.url`); change them together.
+The `pato.is-a.dev` domain is configured on the GitHub Pages user site, and GitHub serves
+this project under `/WindowsMovieMakerDecomp/` on it. Keep that base path and do **not** add a
+`CNAME` file here. The origin used for canonical URLs is set in `_config.yml` (`url`),
+`website/docusaurus.config.js` (`siteUrl`) and `tools/build_site.py` (`site.url`); change them
+together.
+
+Every page must declare the URL that actually serves it. After assembling `_site/`, run:
+
+```bash
+python3 tools/check_canonical_urls.py _site
+```
+
+The audit requires exactly one `<link rel="canonical">` per page pointing at
+`https://pato.is-a.dev/WindowsMovieMakerDecomp/…` (directory URL for `index.html`, extensionless
+URL for generated docs pages), checks that `og:url` / `twitter:url` agree and that every
+sitemap entry uses the same origin, and fails if the retired `havaianasdestruido.github.io`
+host appears in any generated file. The Pages workflow runs it on pull requests that touch the
+site and again before publishing; `tools/build_site.py` runs it as part of a local build.
 
 ## Dependency security review — #32 (2026-10-16)
 

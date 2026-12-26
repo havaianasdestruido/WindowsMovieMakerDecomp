@@ -18,7 +18,7 @@ const mainSiteUrl = `${siteUrl}/WindowsMovieMakerDecomp/`;
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
-  title: 'WindowsMovieMakerDecomp Docs',
+  title: 'WMMR Docs',
   tagline:
     'Windows Live Movie Maker 2012 (codename Sundance) reconstructed from binary analysis as C++14 / ATL / WTL source, and fully documented.',
 

@@ -1,7 +1,7 @@
 # Jekyll site configuration for WindowsMovieMakerDecomp
 title: WindowsMovieMakerDecomp
 tagline: Windows Live Movie Maker 2012 (codename Sundance) reconstructed from binary analysis as C++14 / ATL / WTL source, and fully documented.
-description: Windows Live Movie Maker 2012 (codename Sundance) reconstructed from binary analysis as C++14 / ATL / WTL source, matching MSVC 11.0 binaries with 116 verified contract tests.
+description: Windows Live Movie Maker 2012 (Sundance) reconstructed from binary analysis as C++14 / ATL / WTL source, with 116 verified contract tests.
 # Every canonical URL is url + baseurl. The pato.is-a.dev custom domain belongs
 # to the GitHub Pages user site; this repository is served under its own project
 # path there, so baseurl must stay and no CNAME file may be added here.
